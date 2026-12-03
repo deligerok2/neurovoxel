@@ -14,7 +14,9 @@ from atlasreader import (
 
 from neurovoxel.components.data import render_entity_table
 from neurovoxel.components.footer import render_footer
-from neurovoxel.components.header import render_header
+from neurovoxel.components.header import (
+    render_header,
+)
 from neurovoxel.components.model_runner import render_model_runner
 from neurovoxel.components.user_input import (
     render_analysis_param_input,
@@ -134,6 +136,8 @@ def main(
     render_header()
     st.session_state.setdefault("paths", {})
     st.session_state.setdefault("analysis", {})
+    st.session_state.setdefault("results", {})
+    st.session_state.setdefault("visualization_results", False)
 
     if config_file:
         st.info(f"Using NeuroVoxel configuration file: {config_file}")
@@ -231,6 +235,9 @@ def main(
         with st.expander("Session State"):
             st.write(st.session_state)
 
+    switch_page = st.button("Go to Visualization Page")
+    if switch_page:
+        st.switch_page("pages/visualization_page.py")
 
 def _parse_args() -> argparse.Namespace:
     """Parse command line arguments using argparse.
@@ -266,3 +273,5 @@ if __name__ == "__main__":
         autoload=args.autoload,
         debug=args.debug,
     )
+
+
