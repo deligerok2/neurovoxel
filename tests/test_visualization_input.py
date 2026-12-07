@@ -8,6 +8,8 @@ import pytest
 
 import neurovoxel.visualization_app.input as mod
 
+EXPECTED_IMAGE_COUNT = 2
+
 
 class FakeSessionState(dict[str, object]):
     """Dictionary-backed Streamlit session state."""
@@ -44,7 +46,13 @@ def test_render_input_lists_and_saves_selected_nifti_files(
     first_image.touch()
     second_image.touch()
     fake_st.empty.return_value.text_input.return_value = str(tmp_path)
-    fake_st.checkbox.side_effect = lambda label, **kwargs: label == "first.nii"
+
+    def select_first_image(label: str, **kwargs: object) -> bool:
+        """Select only the first test image."""
+        del kwargs
+        return label == "first.nii"
+
+    fake_st.checkbox.side_effect = select_first_image
 
     assert mod.render_input() is True
 
@@ -53,7 +61,53 @@ def test_render_input_lists_and_saves_selected_nifti_files(
     assert fake_st.session_state.results["selected_images"] == [
         str(first_image.resolve())
     ]
-    assert fake_st.checkbox.call_count == 2
+    assert fake_st.session_state.results["images"] == {
+        "unclassified": [first_image, second_image],
+    }
+    assert fake_st.checkbox.call_count == EXPECTED_IMAGE_COUNT
+
+
+def test_render_input_keeps_duplicate_names_in_distinct_subdirectories(
+    fake_st: MagicMock,
+    tmp_path: Path,
+) -> None:
+    """Use relative paths as keys so equal basenames are not overwritten."""
+    first_image = tmp_path / "age" / "map.nii.gz"
+    second_age_image = tmp_path / "age" / "map_stat-t.nii.gz"
+    second_image = tmp_path / "sex" / "map.nii.gz"
+    first_image.parent.mkdir()
+    second_image.parent.mkdir()
+    first_image.touch()
+    second_age_image.touch()
+    second_image.touch()
+    fake_st.empty.return_value.text_input.return_value = str(tmp_path)
+
+    assert mod.render_input() is True
+
+    assert fake_st.session_state.results["images"] == {
+        "age": [first_image, second_age_image],
+        "sex": [second_image],
+    }
+
+
+def test_render_input_groups_flat_map_files_by_tested_variable(
+    fake_st: MagicMock,
+    tmp_path: Path,
+) -> None:
+    """Infer variable keys from the standard map filename convention."""
+    age_map = tmp_path / "brain_contrast-ageyears_stat-t_map.nii.gz"
+    age_p_map = tmp_path / "brain_contrast-ageyears_stat-logpmaxt_map.nii.gz"
+    sex_map = tmp_path / "brain_contrast-sex_stat-t_map.nii.gz"
+    for image_path in (age_map, age_p_map, sex_map):
+        image_path.touch()
+    fake_st.empty.return_value.text_input.return_value = str(tmp_path)
+
+    assert mod.render_input() is True
+
+    assert fake_st.session_state.results["images"] == {
+        "ageyears": [age_p_map, age_map],
+        "sex": [sex_map],
+    }
 
 
 def test_render_input_reports_directory_without_nifti_images(
@@ -80,7 +134,18 @@ def test_render_input_rejects_missing_directory(
 ) -> None:
     """A nonexistent directory is rejected and clears stale selections."""
     missing_directory = tmp_path / "missing"
-    fake_st.empty.return_value.text_input.return_value = str(missing_directory)
+
+    def input_results_path(
+        label: str,
+        *,
+        value: str = "",
+        key: str = "",
+    ) -> str:
+        """Return the missing folder only for the results input."""
+        del value, key
+        return str(missing_directory) if "results" in label.lower() else ""
+
+    fake_st.empty.return_value.text_input.side_effect = input_results_path
     fake_st.session_state.results["selected_images"] = ["old-image.nii"]
 
     assert mod.render_input() is False
@@ -89,7 +154,6 @@ def test_render_input_rejects_missing_directory(
         f"Directory does not exist: {missing_directory}"
     )
     assert fake_st.session_state.results["selected_images"] == []
-
 
 def test_render_background_input_saves_valid_image_path(
     fake_st: MagicMock,

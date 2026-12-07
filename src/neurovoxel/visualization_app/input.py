@@ -3,6 +3,7 @@
 Input should be the results of a NeuroVoxel analysis.
 """
 
+import re
 from pathlib import Path
 
 import streamlit as st
@@ -13,37 +14,24 @@ def render_input() -> bool:
     results_box = st.empty()
     results_path = results_box.text_input(
         "Enter the path to the NeuroVoxel analysis results:",
-        value=st.session_state.paths.get("OLS_images", ""),
+        value=st.session_state.paths.get("OLS_results", ""),
         key="results_path",
     )
 
     # Update session state if the input changes
     if results_path:
-        st.session_state.results["OLS_images"] = results_path
+        st.session_state["OLS_results"] = results_path
     else:
-        st.session_state.results.pop("OLS_images", None)
+        st.session_state.pop("OLS_results", None)
 
-    valid_input = False
-    image_files: list[Path] = []
-    if st.session_state.get("results", {}).get("OLS_images"):
-        image_path = Path(
-            st.session_state.get("results", {}).get("OLS_images")
-        )
-        if image_path.is_dir():
-            valid_input = True
-            image_files = sorted(
-                (
-                    path
-                    for path in image_path.iterdir()
-                    if path.is_file()
-                    and path.name.lower().endswith((".nii", ".nii.gz"))
-                ),
-                key=lambda path: path.name.casefold(),
-            )
-        else:
-            st.error(f"Directory does not exist: {image_path}")
-    else:
-        st.write("❗️ No image directory selected.")
+    results_dir = Path(results_path) if results_path else None
+    valid_input = results_dir is not None and results_dir.is_dir()
+    images_dict = (
+        parse_input(results_dir)
+        if valid_input and results_dir is not None
+        else {}
+    )
+    st.session_state.results["images"] = images_dict
 
     render_background_input(
         label="Enter the path to a brain background image (optional):",
@@ -51,50 +39,90 @@ def render_input() -> bool:
 
     render_color_map()
 
-    if valid_input:
-        if image_files:
-            select_images(valid_input=True, files=image_files)
-        else:
-            st.info(
-                "No NIfTI images (.nii or .nii.gz) found in this directory."
-            )
-            st.session_state.results["selected_images"] = []
-    else:
-        st.session_state.results["selected_images"] = []
+    select_images(valid_input, images_dict)
+
+    p_thresh_input()
 
     return valid_input
 
 
-def select_images(valid_input: bool, files: list[Path]) -> list[Path]:
-    """Render one checkbox per NIfTI image and return selected paths."""
-    if not valid_input:
-        return []
+def parse_input(results_dir: Path) -> dict[str, list[Path]]:
+    """Parse the input for the NeuroVoxel visualization app."""
+    if not results_dir.is_dir():
+        msg = f"Input path is not a directory: {results_dir}"
+        st.error(msg)
+        raise ValueError(msg)
 
-    st.subheader("Select neuroimages to visualize")
-    previously_selected = set(
-        st.session_state.results.get("selected_images", [])
-    )
-    selected_files: list[Path] = []
-
-    for image_file in files:
-        image_id = str(image_file.resolve())
-        selected = st.checkbox(
-            image_file.name,
-            value=image_id in previously_selected,
-            key=f"select_image_{image_id}",
-        )
-        if selected:
-            selected_files.append(image_file)
-
-    st.session_state.results["selected_images"] = [
-        str(image_file.resolve()) for image_file in selected_files
+    subdirectories = [
+        subdir for subdir in results_dir.iterdir() if subdir.is_dir()
     ]
-    st.caption(f"{len(selected_files)} image(s) selected")
+    if not subdirectories:
+        st.error("No tested-variable subdirectories found.")
 
-    if selected_files and st.button("Visualize images", key="visualize_images"):
-        st.session_state.results["visualization_requested"] = True
+    images_dict: dict[str, list[Path]] = {}
+    for subdir in subdirectories:
+        tested_variable = subdir.name
+        for file in sorted(subdir.rglob("*")):
+            if file.is_file() and file.name.endswith((".nii", ".nii.gz")):
+                images_dict.setdefault(tested_variable, []).append(file)
 
-    return selected_files
+    return images_dict
+
+def select_images(
+    valid_input: bool,
+    images_by_variable: dict[str, list[Path]],
+) -> list[str]:
+    """Render one checkbox per NIfTI image and return selected paths."""
+    previously_selected = set(
+        st.session_state.results.get("selected_variables", [])
+    )
+    selected_vars: list[str] = []
+
+    if valid_input and images_by_variable:
+        st.subheader("Select predictor to visualize")
+        for variable in images_by_variable:
+            selected = st.checkbox(
+                variable,
+                value=variable in previously_selected,
+                key=f"select_image_{variable}",
+            )
+            if selected:
+                selected_vars.append(variable)
+
+    st.session_state.results["selected_variables"] = selected_vars
+    if valid_input and images_by_variable:
+        st.caption(f"{len(selected_vars)} variable(s) selected")
+
+    required_stats = {"beta", "t", "logpmaxt"}
+    maps_are_complete = all(
+        required_stats.issubset(
+            _stat_names(images_by_variable.get(variable, []))
+        )
+        for variable in selected_vars
+    )
+    can_visualize = (
+        valid_input
+        and bool(selected_vars)
+        and maps_are_complete
+        and bool(st.session_state.results.get("background_image"))
+    )
+    st.session_state.results["visualization_requested"] = st.button(
+        "Visualize images",
+        key="visualize_images",
+        disabled=not can_visualize,
+    )
+
+    return selected_vars
+
+
+def _stat_names(image_paths: list[Path]) -> set[str]:
+    """Return statistic identifiers parsed from map filenames."""
+    names: set[str] = set()
+    for image_path in image_paths:
+        match = re.search(r"_stat-(.+?)_map\.nii(?:\.gz)?$", image_path.name)
+        if match:
+            names.add(match.group(1))
+    return names
 
 def render_background_input(
     label: str,
@@ -124,6 +152,18 @@ def render_background_input(
         st.write("❗️ No brain background image selected.")
 
     return valid_input
+
+def p_thresh_input() -> None:
+    """Render p-value threshold input."""
+    p_thresh = st.number_input(
+        "Enter p-value threshold for visualization",
+        min_value=0.0,
+        max_value=1.0,
+        value=0.05,
+        step=0.01,
+        key="p_thresh_input",
+    )
+    st.session_state.results["p_thresh"] = p_thresh
 
 def render_color_map() -> None:
     """Render color map selection."""

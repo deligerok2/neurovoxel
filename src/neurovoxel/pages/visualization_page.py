@@ -1,10 +1,21 @@
 """Visualization page for the NeuroVoxel app."""
 
+import re
+from typing import TYPE_CHECKING, cast
+
 import streamlit as st
+from nibabel.loadsave import (
+    load as nib_load,  # pyright: ignore[reportUnknownVariableType]
+)
 
 from neurovoxel.components.header import render_visualization_header
-from neurovoxel.visualization_app.input import remove_zero_voxels, render_input
-from neurovoxel.visualization_app.manipulate_image import manipulate_image
+from neurovoxel.utils.viz import dual_coded_viz
+from neurovoxel.visualization_app.input import (
+    render_input,
+)
+
+if TYPE_CHECKING:
+    from nibabel.nifti1 import Nifti1Image
 
 
 def visualization_app() -> None:
@@ -12,23 +23,41 @@ def visualization_app() -> None:
     st.set_page_config(page_title="NeuroVoxel Visualization", layout="wide")
     render_visualization_header()
     render_input()
-    remove_zero_voxels()
 
-    for image in st.session_state.results.get("selected_images", []):
-        fig = manipulate_image(
-            image,
-            title=image,
-            color_map=st.session_state.results.get("colormap", "gray"),
-            background_image=st.session_state.results.get("background_image"),
-            rm_zero_voxels=st.session_state.results.get(
-                "rm_zero_voxels", False
+    images_by_variable = st.session_state.results.get("images", {})
+    selected_variables = st.session_state.results.get(
+        "selected_variables",
+        [],
+    )
+    if st.session_state.results.get("visualization_requested", False):
+        background_path = st.session_state.results["background_image"]
+        background_img = cast("Nifti1Image", nib_load(str(background_path)))
+        for variable in selected_variables:
+            files = images_by_variable.get(variable, [])
+
+            images_by_stat = {}
+            for path in files:
+                match = re.search(r"_stat-(.+?)_map\.nii(?:\.gz)?$", path.name)
+                if match:
+                    images_by_stat[match.group(1)] = cast(
+                        "Nifti1Image",
+                        nib_load(str(path)),
+                    )
+
+            beta_img: Nifti1Image = images_by_stat["beta"] # pyright: ignore[reportUnknownVariableType]
+            neg_log_p_img: Nifti1Image = images_by_stat["logpmaxt"] # pyright: ignore[reportUnknownVariableType]
+            t_img: Nifti1Image = images_by_stat["t"] # pyright: ignore[reportUnusedVariable, reportUnknownVariableType]  # noqa: F841
+
+            fig = dual_coded_viz(
+                beta_img=beta_img, # pyright: ignore[reportUnknownArgumentType]
+                neg_log_p=neg_log_p_img, # pyright: ignore[reportUnknownArgumentType]
+                bg_img=background_img,
+                p_thresh=st.session_state.get("results", {}).get(
+                    "p_thresh", 0.05
+                ),
+                title=f"Dual-coded visualization for {variable}",
             )
-        )
-        st.pyplot(fig)
-
-    switch_page = st.button("Return to Analysis Page")
-    if switch_page:
-        st.switch_page("app.py")
+            st.pyplot(fig)
 
     with st.expander("Session State"):
         st.write(st.session_state)
