@@ -155,10 +155,10 @@ def render_background_input(
 
 def p_thresh_input() -> None:
     """Render p-value threshold input."""
-    p_thresh = st.number_input(
+    p_thresh = st.slider(
         "Enter p-value threshold for visualization",
         min_value=0.0,
-        max_value=1.0,
+        max_value=0.2,
         value=0.05,
         step=0.01,
         key="p_thresh_input",
@@ -199,17 +199,3 @@ def render_color_map() -> None:
         key="colormap_selectbox"
     )
     st.session_state.results["colormap"] = colormap
-
-def remove_zero_voxels() -> bool:
-    """Render checkbox to remove zero voxels."""
-    rm_vols_box = st.empty()
-    rm_zero_voxels = rm_vols_box.checkbox(
-            "Remove zero voxels from images",
-            value=st.session_state.get("rm_zero_voxels", False),
-            key="rm_zero_voxels_checkbox",
-        )
-    checkbox_status = False
-    if rm_zero_voxels:
-        checkbox_status = True
-    st.session_state.results["rm_zero_voxels"] = checkbox_status
-    return checkbox_status

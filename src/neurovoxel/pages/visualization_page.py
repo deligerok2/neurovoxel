@@ -32,7 +32,12 @@ def visualization_app() -> None:
     if st.session_state.results.get("visualization_requested", False):
         background_path = st.session_state.results["background_image"]
         background_img = cast("Nifti1Image", nib_load(str(background_path)))
-        for variable in selected_variables:
+        figure_columns = st.columns(len(selected_variables))
+        for variable, column in zip(
+            selected_variables,
+            figure_columns,
+            strict=True,
+        ):
             files = images_by_variable.get(variable, [])
 
             images_by_stat = {}
@@ -57,9 +62,11 @@ def visualization_app() -> None:
                 ),
                 title=f"Dual-coded visualization for {variable}",
             )
-            st.pyplot(fig)
+            with column:
+                st.pyplot(fig, width="stretch")
 
     with st.expander("Session State"):
         st.write(st.session_state)
 
 visualization_app()
+
