@@ -8,6 +8,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from neurovoxel.visualization_app.manipulate_image import interactive_viz
+
 
 def render_input() -> bool:
     """Render the input for the NeuroVoxel visualization app."""
@@ -31,11 +33,13 @@ def render_input() -> bool:
         if valid_input and results_dir is not None
         else {}
     )
-    st.session_state.results["images"] = images_dict
+    st.session_state.parsed_results = images_dict
 
     render_background_input(
         label="Enter the path to a brain background image (optional):",
     )
+
+    interactive_viz(st.session_state.get("parsed_results", {}))
 
     render_color_map()
 
@@ -46,7 +50,7 @@ def render_input() -> bool:
     return valid_input
 
 
-def parse_input(results_dir: Path) -> dict[str, list[Path]]:
+def parse_input(results_dir: Path) -> dict[str, dict[str, Path]]:
     """Parse the input for the NeuroVoxel visualization app."""
     if not results_dir.is_dir():
         msg = f"Input path is not a directory: {results_dir}"
@@ -59,18 +63,25 @@ def parse_input(results_dir: Path) -> dict[str, list[Path]]:
     if not subdirectories:
         st.error("No tested-variable subdirectories found.")
 
-    images_dict: dict[str, list[Path]] = {}
+    images_dict: dict[str, dict[str, Path]] = {} # pyright: ignore[reportUnknownVariableType]
     for subdir in subdirectories:
-        tested_variable = subdir.name
+        subdict = {}
         for file in sorted(subdir.rglob("*")):
             if file.is_file() and file.name.endswith((".nii", ".nii.gz")):
-                images_dict.setdefault(tested_variable, []).append(file)
+                if "stat-beta" in file.name:
+                    subdict["beta"] = file # pyright: ignore[reportUnknownMemberType]
+                elif "stat-t" in file.name:
+                    subdict["t"] = file # pyright: ignore[reportUnknownMemberType]
+                elif "stat-logpmaxt" in file.name:
+                    subdict["logpmaxt"] = file # pyright: ignore[reportUnknownMemberType]
+        if subdict:
+            images_dict[subdir.name] = subdict
 
     return images_dict
 
 def select_images(
     valid_input: bool,
-    images_by_variable: dict[str, list[Path]],
+    images_by_variable: dict[str, dict[str, Path]],
 ) -> list[str]:
     """Render one checkbox per NIfTI image and return selected paths."""
     previously_selected = set(
@@ -96,7 +107,7 @@ def select_images(
     required_stats = {"beta", "t", "logpmaxt"}
     maps_are_complete = all(
         required_stats.issubset(
-            _stat_names(images_by_variable.get(variable, []))
+            images_by_variable.get(variable, {}).keys()
         )
         for variable in selected_vars
     )
@@ -113,16 +124,6 @@ def select_images(
     )
 
     return selected_vars
-
-
-def _stat_names(image_paths: list[Path]) -> set[str]:
-    """Return statistic identifiers parsed from map filenames."""
-    names: set[str] = set()
-    for image_path in image_paths:
-        match = re.search(r"_stat-(.+?)_map\.nii(?:\.gz)?$", image_path.name)
-        if match:
-            names.add(match.group(1))
-    return names
 
 def render_background_input(
     label: str,

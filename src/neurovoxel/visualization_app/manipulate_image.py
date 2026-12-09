@@ -1,54 +1,70 @@
-"""Manipulate the input images for the NeuroVoxel visualization app."""
+"""Render an interactive visualization of a selected NIfTI image."""
 
-import nibabel as nib
-from matplotlib.figure import Figure
-from nanslice import Layer  # pyright: ignore[reportMissingTypeStubs]
-from nanslice.jupyter import (  # pyright: ignore[reportMissingTypeStubs]
-    slices,  # pyright: ignore[reportUnknownVariableType]
-)
-from nibabel.nifti1 import Nifti1Image
-from nilearn.image import (  # pyright: ignore[reportMissingTypeStubs]
-    math_img,  # pyright: ignore[reportUnknownVariableType, reportMissingTypeStubs]
+from pathlib import Path
+
+import streamlit as st
+import streamlit.components.v1 as components
+from nilearn.plotting import (  # pyright: ignore[reportMissingTypeStubs]
+    view_img,  # pyright: ignore[reportUnknownVariableType, reportMissingTypeStubs]
 )
 
 
-def manipulate_image(
-    image: Nifti1Image,
-    background_image: Nifti1Image | None = None,
-    title: str = "Neuroimage",
-    color_map: str = "gray",
-    rm_zero_voxels: bool = True,
-) -> Figure:
-    """Render a NIfTI image as an anatomical grayscale slice figure."""
-    layers = []
+def interactive_viz(images: dict[str, dict[str, Path]]) -> None:
+    """Select one image for interactive visualization."""
+    img_options: dict[str, Path] = {}
+    for variable, maps_by_stat in images.items():
+        for stat_name, map_path in maps_by_stat.items():
+            name = f"{variable}: {stat_name}"
+            img_options[name] = map_path
 
-    if background_image is not None:
-        layers.append( # pyright: ignore[reportUnknownMemberType]
-            Layer(background_image, cmap="gray", label="Background")
-        )
+    if not img_options:
+        st.info("No statistic maps are available to visualize.")
+        st.session_state.selected_interactive_image = None
+        return
 
-    if rm_zero_voxels:
-        alpha_image = math_img( # pyright: ignore[reportUnknownVariableType]
-            "np.where(img == 0, 0.0, 1.0)",
-            img=image,
-        )
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stRadio"] div[role="radiogroup"] {
+            justify-content: center;
+        }
+        </style>
+        <h3 style="text-align: center;">Interactive Visualization</h3>
+        """,
+        unsafe_allow_html=True,
+    )
+    selected_option = st.radio(
+        "Select a map to visualize",
+        options=list(img_options),
+        key="interactive_image_option",
+        horizontal=True,
+        label_visibility="collapsed",
+        width="stretch",
+    )
+    st.session_state.selected_interactive_image = str(
+        img_options[selected_option]
+    )
 
-        foreground = Layer(
-            image,
-            cmap=color_map,
-            label=title,
-            alpha=alpha_image,
-            alpha_lim=(0, 1),
-        )
-    else:
-        foreground = Layer(image, cmap=color_map, label=title)
+    selected_path = st.session_state["selected_interactive_image"]
+    view_options: dict[str, object] = {"title": selected_option}
+    background_path = st.session_state.results.get("background_image")
+    if background_path:
+        view_options["bg_img"] = str(background_path)
 
-    layers.append(foreground) # pyright: ignore[reportUnknownMemberType]
-
-    return slices(
-        layers,
-        nrows=5,
-        ncols=5,
-        cbar=1,
-        title=title,
+    view = view_img(
+        selected_path,
+        **view_options,  # pyright: ignore[reportArgumentType]
+    )
+    iframe = view.get_iframe(  # pyright: ignore[reportUnknownMemberType]
+        width=900,
+        height=500,
+    )
+    components.html(
+        (
+            "<div style='width:100%; display:flex; "
+            "justify-content:center; align-items:center;'>"
+            f"{iframe}</div>"
+        ),
+        height=520,
+        scrolling=False,
     )
