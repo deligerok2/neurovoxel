@@ -7,6 +7,7 @@ from re import sub
 from typing import Any, Literal, cast, get_args
 
 import numpy as np
+from matplotlib.figure import Figure
 from nanslice import Layer
 from nanslice.jupyter import slices
 from nibabel.loadsave import (
@@ -87,13 +88,17 @@ def basic_interactive_viz(  # pyright: ignore[]
     masker: MultiNiftiMasker,
     term: str,
     stat: Literal[STAT_OPTIONS_LITERAL, P_OPTIONS_LITERAL] = "t",
-    **kwargs: dict[str, Any],
+    *,
+    black_bg: bool = True,
+    **kwargs: object,
 ) -> StatMapView:
     """Simple interactive visualization."""
     if stat in result:
         idx = result["tested_var_names"].index(term)
+        # Automatic background detection takes a median of masked data.
         return view_img(
             unmask(result[stat][idx, :], masker, 0),  # pyright: ignore[reportTypedDictNotRequiredAccess]
+            black_bg=black_bg,
             **kwargs,
         )
     msg = f"{stat} is not in results"
@@ -109,8 +114,8 @@ def nanslice_overlay(  # noqa: PLR0913
     p_thresh: float = 0.05,
     cmap: str = "RdYlBu_r",
     title: str = "Beta overlay",
-) -> None:
-    """Dual-coded visualization.
+) -> "Figure":
+    """Return a dual-coded Matplotlib figure.
 
     Visualize beta coefficients as overlay, alpha controlled by t-statistics,
     contours from -log10 p-values (e.g., logp_max_t).
@@ -138,7 +143,7 @@ def dual_coded_viz(  # noqa: PLR0913
     p_thresh: float = 0.05,
     cmap: str = "RdYlBu_r",
     title: str = "Beta overlay",
-) -> None:
+) -> Figure:
     """Dual-coded visualization."""
     alpha_img = math_img(
         "1 - np.power(10, -img)",
@@ -177,6 +182,7 @@ def dual_coded_viz(  # noqa: PLR0913
         title=title,
     )
 
+
 def save_stat_map(
     filename: Path,
     result: dict[str, np.typing.NDArray[Any]],
@@ -193,28 +199,41 @@ def save_all_maps(
     result: dict[str, np.typing.NDArray[Any]],
     masker: MultiNiftiMasker,
     imgvar: str,
-) -> list[str]:
-    """Save all stat maps."""
+) -> dict[str, list[str]]:
+    """Save stat maps and group their relative paths by tested variable."""
     testedvars = result["tested_var_names"]
     outputdir.mkdir(parents=True, exist_ok=True)
 
-    statistical_maps = []
+    # Distinct formula terms can sanitize to the same filename component.
+    filename_terms: list[str] = []
+    used_terms: set[str] = set()
+    for term in testedvars:
+        base = sub(r"[^\w]|_", "", term)
+        filename_term = base
+        suffix = 2
+        while filename_term in used_terms:
+            filename_term = f"{base}_{suffix}"
+            suffix += 1
+        filename_terms.append(filename_term)
+        used_terms.add(filename_term)
+
+    statistical_maps: dict[str, list[str]] = {}
 
     for stat in STAT_OPTIONS + P_OPTIONS:
         if stat in result:
             for idx in range(result[stat].shape[0]):
-                testedvar = sub(r"[^\w]", "", testedvars[idx])
+                testedvar = filename_terms[idx]
                 stt = stat.replace("_", "")
                 variable_outputdir = outputdir / testedvar
                 variable_outputdir.mkdir(parents=True, exist_ok=True)
-
+                new_imgvar = sub(r"_", "", imgvar)
                 filename = (
                     variable_outputdir
-                    / f"{imgvar}_contrast-{testedvar}_stat-{stt}_map.nii.gz"
+                    / f"{new_imgvar}_contrast-{testedvar}_stat-{stt}_map.nii.gz"
                 )
 
                 save_stat_map(filename, result, masker, idx, stat)
-                statistical_maps.append(
+                statistical_maps.setdefault(testedvar, []).append(
                     filename.relative_to(outputdir).as_posix()
                 )
 

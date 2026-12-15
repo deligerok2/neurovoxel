@@ -3,22 +3,45 @@
 Input should be the results of a NeuroVoxel analysis.
 """
 
-import re
 from pathlib import Path
 
 import streamlit as st
 
+from neurovoxel.utils.viz import P_OPTIONS, STAT_OPTIONS
 from neurovoxel.visualization_app.manipulate_image import interactive_viz
 
 
 def render_input() -> bool:
     """Render the input for the NeuroVoxel visualization app."""
-    results_box = st.empty()
-    results_path = results_box.text_input(
-        "Enter the path to the NeuroVoxel analysis results:",
-        value=st.session_state.paths.get("OLS_results", ""),
-        key="results_path",
+    st.subheader(
+        "Input for NeuroVoxel Analysis Results", text_alignment="center"
     )
+
+    with st.container(horizontal=True, horizontal_alignment="center"):
+        results_path = st.text_input(
+            "Input folder titled 'Main_OLS_Results' from a NeuroVoxel analysis",
+            value=st.session_state.paths.get("OLS_results", ""),
+            key="results_path",
+            width=1500,
+        )
+
+    results_dir = Path(results_path) if results_path else None
+    try:
+        valid_input = results_dir is not None and results_dir.is_dir()
+    except OSError:
+        valid_input = False
+
+    with st.container(horizontal=True, horizontal_alignment="center"):
+        load_results = st.button(
+            "Visualize results",
+            key="visualize_results_button",
+            disabled=not valid_input,
+        )
+
+    if results_dir is None:
+        st.error("Enter a path to the results directory.")
+    elif not valid_input:
+        st.error(f"The results path is not a directory: {results_path}")
 
     # Update session state if the input changes
     if results_path:
@@ -26,26 +49,73 @@ def render_input() -> bool:
     else:
         st.session_state.pop("OLS_results", None)
 
-    results_dir = Path(results_path) if results_path else None
-    valid_input = results_dir is not None and results_dir.is_dir()
-    images_dict = (
-        parse_input(results_dir)
-        if valid_input and results_dir is not None
-        else {}
-    )
-    st.session_state.parsed_results = images_dict
+    results = st.session_state.results
+    active_results_dir = results.get("active_results_dir")
+    if (
+        results_dir is None
+        or not valid_input
+        or (not load_results and active_results_dir != results_dir)
+    ):
+        results.pop("active_results_dir", None)
+        results["visualization_requested"] = False
+        st.session_state.parsed_results = {}
+        return valid_input
 
-    render_background_input(
-        label="Enter the path to a brain background image (optional):",
-    )
+    if load_results:
+        st.session_state.parsed_results = parse_input(results_dir)
+        results["active_results_dir"] = results_dir
+    images_dict = st.session_state.parsed_results
 
-    interactive_viz(st.session_state.get("parsed_results", {}))
+    st.space("small")
 
-    render_color_map()
+    st.html("""
+        <style>
+        .st-key-module_1,
+        .st-key-module_2 {
+            background-color: #eeeeee;
+        }
+        </style>
+        """)
 
-    select_images(valid_input, images_dict)
+    # Module 1: Interactive Visualization
+    with st.container(horizontal=True, horizontal_alignment="center"):  # noqa: SIM117
+        with st.container(
+            key="module_1",
+            border=True,
+            width=1600,
+            height=680,
+            horizontal_alignment="center",
+        ):
+            st.subheader(
+                "Interactive Visualization Module", text_alignment="center"
+            )
+            render_background_input(
+                label="Enter the path to a brain background image (optional):",
+            )
+            interactive_viz(images_dict)
 
-    p_thresh_input()
+    st.space("small")
+
+    # Module 2: generating color maps
+    with st.container(horizontal=True, horizontal_alignment="center"):  # noqa: SIM117
+        with st.container(
+            key="module_2",
+            border=True,
+            width=1600,
+            height=700,
+            horizontal_alignment="center",
+        ):
+            st.subheader(
+                "Dual-coded Map Generation Module", text_alignment="center"
+            )
+            render_color_map()
+            p_thresh_input()
+            render_background_input(
+                label="Enter the path to a brain background image (required):",
+                optional=False,
+                background_key="dual_coded_background",
+            )
+            select_images(valid_input, images_dict)
 
     return valid_input
 
@@ -63,21 +133,21 @@ def parse_input(results_dir: Path) -> dict[str, dict[str, Path]]:
     if not subdirectories:
         st.error("No tested-variable subdirectories found.")
 
-    images_dict: dict[str, dict[str, Path]] = {} # pyright: ignore[reportUnknownVariableType]
+    known_stats = {stat.replace("_", "") for stat in STAT_OPTIONS + P_OPTIONS}
+    images_dict: dict[str, dict[str, Path]] = {}
     for subdir in subdirectories:
-        subdict = {}
+        subdict: dict[str, Path] = {}
         for file in sorted(subdir.rglob("*")):
             if file.is_file() and file.name.endswith((".nii", ".nii.gz")):
-                if "stat-beta" in file.name:
-                    subdict["beta"] = file # pyright: ignore[reportUnknownMemberType]
-                elif "stat-t" in file.name:
-                    subdict["t"] = file # pyright: ignore[reportUnknownMemberType]
-                elif "stat-logpmaxt" in file.name:
-                    subdict["logpmaxt"] = file # pyright: ignore[reportUnknownMemberType]
+                stem = file.name.removesuffix(".gz").removesuffix(".nii")
+                stat = stem.rpartition("stat-")[2].removesuffix("_map")
+                if stat in known_stats:
+                    subdict[stat] = file
         if subdict:
             images_dict[subdir.name] = subdict
 
     return images_dict
+
 
 def select_images(
     valid_input: bool,
@@ -90,85 +160,101 @@ def select_images(
     selected_vars: list[str] = []
 
     if valid_input and images_by_variable:
-        st.subheader("Select predictor to visualize")
+        st.html(
+            '<div style="font-size: 0.875rem;">'
+            "Select predictor to visualize</div>",
+            width=1500,
+        )
         for variable in images_by_variable:
             selected = st.checkbox(
                 variable,
                 value=variable in previously_selected,
                 key=f"select_image_{variable}",
+                width=1500,
             )
             if selected:
                 selected_vars.append(variable)
 
     st.session_state.results["selected_variables"] = selected_vars
     if valid_input and images_by_variable:
-        st.caption(f"{len(selected_vars)} variable(s) selected")
+        st.caption(
+            f"{len(selected_vars)} variable(s) selected",
+            width=1500,
+        )
 
     required_stats = {"beta", "t", "logpmaxt"}
     maps_are_complete = all(
-        required_stats.issubset(
-            images_by_variable.get(variable, {}).keys()
-        )
+        required_stats.issubset(images_by_variable.get(variable, {}).keys())
         for variable in selected_vars
     )
     can_visualize = (
         valid_input
         and bool(selected_vars)
         and maps_are_complete
-        and bool(st.session_state.results.get("background_image"))
+        and bool(st.session_state.results.get("dual_coded_background_image"))
     )
-    st.session_state.results["visualization_requested"] = st.button(
-        "Visualize images",
-        key="visualize_images",
-        disabled=not can_visualize,
-    )
+
+    with st.container(horizontal_alignment="center"):
+        st.session_state.results["visualization_requested"] = st.button(
+            "Visualize images",
+            key="visualize_images",
+            disabled=not can_visualize,
+        )
 
     return selected_vars
 
+
 def render_background_input(
     label: str,
+    optional: bool = True,
+    *,
+    background_key: str = "background",
 ) -> bool:
     """Get background image path."""
-    input_box = st.empty()
-    inpt = input_box.text_input(
-        label,
-        value=st.session_state.paths.get("background", ""),
-        key="background_input",
-    )
+    paths = st.session_state.paths
+    results = st.session_state.results
+    image_key = f"{background_key}_image"
+    with st.container(horizontal=True, horizontal_alignment="center"):
+        input_box = st.empty()
+        inpt = input_box.text_input(
+            label,
+            value=paths.get(background_key, ""),
+            key=f"{background_key}_input",
+            width=1500,
+        )
 
     if inpt:
-        st.session_state.paths["background"] = inpt
-
-    valid_input = False
-    if st.session_state.get("paths", {}).get("background"):
-        input_path = Path(st.session_state.get("paths", {}).get("background"))
+        paths[background_key] = inpt
+        input_path = Path(inpt)
         if input_path.is_file():
-            valid_input = True
-            st.session_state.results["background_image"] = str(input_path)
-        else:
-            st.session_state.results.pop("background_image", None)
-            st.error(f"File does not exist: {input_path}")
+            results[image_key] = str(input_path)
+            return True
+        st.error(f"File does not exist: {input_path}")
     else:
-        st.session_state.results.pop("background_image", None)
-        st.write("❗️ No brain background image selected.")
+        paths.pop(background_key, None)
+        if not optional:
+            st.write("❗️ No brain background image selected.")
 
-    return valid_input
+    results.pop(image_key, None)
+    return False
+
 
 def p_thresh_input() -> None:
     """Render p-value threshold input."""
     p_thresh = st.slider(
-        "Enter p-value threshold for visualization",
+        "Enter p-value threshold for contours",
         min_value=0.0,
         max_value=0.2,
         value=0.05,
         step=0.01,
         key="p_thresh_input",
+        width=1500,
     )
     st.session_state.results["p_thresh"] = p_thresh
 
+
 def render_color_map() -> None:
     """Render color map selection."""
-    st.subheader("Select color map for visualization")
     colormap = st.selectbox(
         "Choose a color map",
         options=[
@@ -197,6 +283,7 @@ def render_color_map() -> None:
             "YlGn",
         ],
         index=0,
-        key="colormap_selectbox"
+        key="colormap_selectbox",
+        width=1500,
     )
     st.session_state.results["colormap"] = colormap

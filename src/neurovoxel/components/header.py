@@ -27,6 +27,7 @@ def render_header() -> None:
     )
     st.markdown("</div>", unsafe_allow_html=True)
 
+
 def render_visualization_header() -> None:
     """Render the header for NeuroVoxel app."""
     st.markdown(
