@@ -8,13 +8,17 @@ from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 import streamlit as st
 
 from neurovoxel.components.data import render_entity_table
 from neurovoxel.components.footer import render_footer
 from neurovoxel.components.header import render_header
+from neurovoxel.components.results_message import (
+    render_results_jump,
+    render_results_message,
+)
 from neurovoxel.components.user_input import (
     render_analysis_param_input,
     render_bids_input,
@@ -207,30 +211,71 @@ def _save_analysis_results(
                             file_path, arcname=file_path.relative_to(outpath)
                         )
 
-    if not no_download_button:
+    if no_download_button:
+        st.session_state.saved_results_dir = outpath.resolve()
+    else:
         st.session_state.download_data = buffer.getvalue()
+
+
+def _extract_results_for_visualization(download_data: bytes) -> Path | None:
+    """Keep a copy of the generated results available across page reruns."""
+    temporary_directory = None
+    try:
+        temporary_directory = TemporaryDirectory(prefix="neurovoxel-")
+        with ZipFile(BytesIO(download_data)) as archive:
+            archive.extractall(temporary_directory.name)
+    except (OSError, BadZipFile):
+        if temporary_directory is not None:
+            temporary_directory.cleanup()
+        st.error("Could not open the results for visualization.")
+        return None
+
+    st.session_state.visualization_temp_dir = temporary_directory
+    return Path(temporary_directory.name)
 
 
 def _render_analysis_results(no_download_button: bool = False) -> None:
     """Render completed results from session state on every app rerun."""
-    from neurovoxel.components.visualization import (  # noqa: PLC0415
-        render_visualization,
-    )
+    # from neurovoxel.components.visualization import (  # noqa: PLC0415
+    #     render_visualization,
+    # )
 
-    st.subheader("Results")
     summary_stats = st.session_state.results_tbl.describe()
     st.dataframe(summary_stats, width="content")  # pyright: ignore[reportUnknownMemberType]
-    render_visualization(st.session_state.analysis["inference_terms"])
+    render_results_message()
+    # render_visualization(st.session_state.analysis["inference_terms"])
 
-    download_data = st.session_state.get("download_data")
-    if not no_download_button and download_data is not None:
-        st.download_button(
-            label="Download results",
-            data=download_data,
-            file_name="neurovoxel_results.zip",
-            mime="application/zip",
-            on_click="ignore",
-        )
+    download_data = (
+        None if no_download_button else st.session_state.get("download_data")
+    )
+    saved_results_dir = (
+        st.session_state.get("saved_results_dir")
+        if no_download_button
+        else None
+    )
+    if download_data is None and saved_results_dir is None:
+        return
+
+    with st.container(
+        key="results-actions", horizontal=True, horizontal_alignment="center"
+    ):
+        if download_data is not None:
+            st.download_button(
+                label="Download results",
+                data=download_data,
+                file_name="neurovoxel_results.zip",
+                mime="application/zip",
+                on_click="ignore",
+            )
+        if st.button("Transfer to visualization app"):
+            results_dir = saved_results_dir
+            if download_data is not None:
+                results_dir = _extract_results_for_visualization(download_data)
+            if results_dir is not None:
+                st.session_state.transferred_results_dir = results_dir
+                st.switch_page("pages/visualization_page.py")
+
+    render_results_jump()
 
 
 def main(

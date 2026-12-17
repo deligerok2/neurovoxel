@@ -17,10 +17,19 @@ def render_input() -> bool:
         "Input for NeuroVoxel Analysis Results", text_alignment="center"
     )
 
+    results = st.session_state.results
+    transferred_dir = st.session_state.pop("transferred_results_dir", None)
+    default_path = st.session_state.get(
+        "OLS_results", st.session_state.paths.get("OLS_results", "")
+    )
+    if transferred_dir is not None:
+        st.session_state["results_path"] = str(transferred_dir)
+        results.pop("active_results_dir", None)
+
     with st.container(horizontal=True, horizontal_alignment="center"):
         results_path = st.text_input(
-            "Input folder titled 'Main_OLS_Results' from a NeuroVoxel analysis",
-            value=st.session_state.paths.get("OLS_results", ""),
+            "NeuroVoxel output folder or its Main_OLS_Results folder",
+            value=default_path if transferred_dir is None else None,
             key="results_path",
             width=1500,
         )
@@ -49,12 +58,13 @@ def render_input() -> bool:
     else:
         st.session_state.pop("OLS_results", None)
 
-    results = st.session_state.results
-    active_results_dir = results.get("active_results_dir")
     if (
         results_dir is None
         or not valid_input
-        or (not load_results and active_results_dir != results_dir)
+        or (
+            not load_results
+            and results.get("active_results_dir") != results_dir
+        )
     ):
         results.pop("active_results_dir", None)
         results["visualization_requested"] = False
@@ -62,7 +72,10 @@ def render_input() -> bool:
         return valid_input
 
     if load_results:
-        st.session_state.parsed_results = parse_input(results_dir)
+        maps_dir = results_dir / "Main_OLS_Results"
+        st.session_state.parsed_results = parse_input(
+            maps_dir if maps_dir.is_dir() else results_dir
+        )
         results["active_results_dir"] = results_dir
     images_dict = st.session_state.parsed_results
 
@@ -210,30 +223,50 @@ def render_background_input(
     *,
     background_key: str = "background",
 ) -> bool:
-    """Get background image path."""
+    """Get the background image path, defaulting to the saved template."""
+    import json  # noqa: PLC0415
+
     paths = st.session_state.paths
     results = st.session_state.results
     image_key = f"{background_key}_image"
+    template = ""
+    if (results_dir := results.get("active_results_dir")) is not None:
+        try:
+            parameters_file = results_dir / "parameters.json"
+            parameters = json.loads(parameters_file.read_text(encoding="utf-8"))
+            saved_template: object = parameters["paths"]["template"]
+            if isinstance(saved_template, str) and saved_template.strip():
+                relative_path = results_dir / saved_template
+                template = (
+                    str(relative_path)
+                    if relative_path.is_file()
+                    else saved_template
+                )
+        except (KeyError, OSError, TypeError, ValueError):
+            pass
+
     with st.container(horizontal=True, horizontal_alignment="center"):
         input_box = st.empty()
         inpt = input_box.text_input(
             label,
-            value=paths.get(background_key, ""),
+            value=paths.get(background_key, template),
             key=f"{background_key}_input",
             width=1500,
         )
 
-    if inpt:
+    if inpt and inpt != template:
         paths[background_key] = inpt
+    else:
+        paths.pop(background_key, None)
+
+    if inpt:
         input_path = Path(inpt)
         if input_path.is_file():
             results[image_key] = str(input_path)
             return True
         st.error(f"File does not exist: {input_path}")
-    else:
-        paths.pop(background_key, None)
-        if not optional:
-            st.write("❗️ No brain background image selected.")
+    elif not optional:
+        st.write("❗️ No brain background image selected.")
 
     results.pop(image_key, None)
     return False

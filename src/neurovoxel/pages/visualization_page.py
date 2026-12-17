@@ -12,6 +12,7 @@ from nibabel.loadsave import (
 )
 
 from neurovoxel.components.header import render_visualization_header
+from neurovoxel.components.results_message import render_results_jump
 from neurovoxel.utils.viz import dual_coded_viz
 from neurovoxel.visualization_app.input import (
     render_input,
@@ -89,6 +90,7 @@ def visualization_app() -> None:
                         "p_thresh", 0.05
                     ),
                     title=f"Dual-coded visualization for {variable}",
+                    cmap = st.session_state.results["colormap"]
                 )
                 with BytesIO() as image_buffer:
                     try:
@@ -112,7 +114,9 @@ def visualization_app() -> None:
                 with ZipFile(archive_buffer, mode="w") as archive:
                     for filename, image_data in rendered_images.items():
                         archive.writestr(filename, image_data)
-                with st.container(horizontal_alignment="center"):
+                with st.container(
+                    key="image-download", horizontal_alignment="center"
+                ):
                     st.download_button(
                         "Download images",
                         data=archive_buffer.getvalue(),
@@ -121,6 +125,9 @@ def visualization_app() -> None:
                         on_click="ignore",
                         width=300,
                     )
+            render_results_jump(
+                target_key="image-download", label="Download images"
+            )
 
     with st.expander("Session State"):
         st.write(st.session_state)

@@ -220,6 +220,10 @@ def test_visualization_page_downloads_all_rendered_images(
 
     assert not app.exception
     download.assert_not_called()
+    jump_target = 'data-target-key="image-download"'
+    assert all(
+        jump_target not in element.proto.body for element in app.get("html")
+    )
     image_count = len(app.get("image"))
 
     app.button(key="visualize_images").click().run()
@@ -240,6 +244,7 @@ def test_visualization_page_downloads_all_rendered_images(
     ) == image_count + len(predictors)
     assert download.call_count == 1
     assert download.call_args.args == ("Download images",)
+    assert any(jump_target in element.proto.body for element in app.get("html"))
     download_options = download.call_args.kwargs
     assert download_options["file_name"] == "dual_coded_images.zip"
     assert download_options["mime"] == "application/zip"

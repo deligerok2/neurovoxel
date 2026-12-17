@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 import numpy as np
 import pytest
+from pandas import DataFrame
 from streamlit.testing.v1 import AppTest
 
 import neurovoxel.app as mod
@@ -515,6 +516,7 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
     assert mocked_diagnostics.call_count == int(has_diagnostics)
 
     if no_download_button:
+        assert state.saved_results_dir == tmp_path.resolve()
         mocked_st.download_button.assert_not_called()
         assert (tmp_path / report_name).exists() == has_diagnostics
         assert {
@@ -549,23 +551,25 @@ def test_render_analysis_results(monkeypatch: pytest.MonkeyPatch) -> None:
     mocked_st.session_state.results_tbl.describe.return_value = (
         sentinel.summary_stats
     )
-    mocked_visualization: Mock = Mock()
+    mocked_message: Mock = Mock()
+    mocked_jump: Mock = Mock()
+    mocked_st.button.return_value = False
 
     monkeypatch.setattr(mod, "st", mocked_st)
-    monkeypatch.setattr(
-        "neurovoxel.components.visualization.render_visualization",
-        mocked_visualization,
-    )
+    monkeypatch.setattr(mod, "render_results_message", mocked_message)
+    monkeypatch.setattr(mod, "render_results_jump", mocked_jump)
 
     mod._render_analysis_results()  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
 
-    mocked_st.subheader.assert_called_once_with("Results")
+    mocked_message.assert_called_once_with()
     mocked_st.session_state.results_tbl.describe.assert_called_once_with()
     mocked_st.dataframe.assert_called_once_with(
         sentinel.summary_stats,
         width="content",
     )
-    mocked_visualization.assert_called_once_with(["term_a"])
+    mocked_st.container.assert_called_once_with(
+        key="results-actions", horizontal=True, horizontal_alignment="center"
+    )
     mocked_st.download_button.assert_called_once_with(
         label="Download results",
         data=b"cached zip",
@@ -573,6 +577,64 @@ def test_render_analysis_results(monkeypatch: pytest.MonkeyPatch) -> None:
         mime="application/zip",
         on_click="ignore",
     )
+    mocked_st.button.assert_called_once_with("Transfer to visualization app")
+    mocked_jump.assert_called_once_with()
+
+
+@pytest.mark.parametrize("no_download_button", [False, True])
+def test_transfer_analysis_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_download_button: bool
+) -> None:
+    """Prefill the visualization page and wait for the user to load results."""
+    args = [str(APP_SCRIPT)]
+    if no_download_button:
+        args.append("--no-download-button")
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(
+        "neurovoxel.visualization_app.input.interactive_viz", Mock()
+    )
+
+    app = AppTest.from_file(APP_SCRIPT, default_timeout=30)
+    app.session_state["analysis_complete"] = True
+    app.session_state["results_tbl"] = DataFrame({"age": [42]})
+    map_name = "Main_OLS_Results/age/map_stat-t_map.nii.gz"
+    if no_download_button:
+        map_path = tmp_path / map_name
+        map_path.parent.mkdir(parents=True)
+        map_path.write_bytes(b"map data")
+        app.session_state["saved_results_dir"] = tmp_path
+        app.session_state["results"] = {"active_results_dir": tmp_path}
+    else:
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr(map_name, b"map data")
+        app.session_state["download_data"] = buffer.getvalue()
+
+    app.run()
+    assert not app.exception
+    next(
+        button
+        for button in app.button
+        if button.label == "Transfer to visualization app"
+    ).click().run()
+
+    assert not app.exception
+    assert not app.checkbox
+    assert app.session_state["parsed_results"] == {}
+    assert not app.button(key="visualize_results_button").disabled
+    assert "transferred_results_dir" not in app.session_state
+    results_path = app.text_input(key="results_path").value
+    assert results_path is not None
+    results_dir = Path(results_path)
+    if no_download_button:
+        assert results_dir == tmp_path
+    app.button(key="visualize_results_button").click().run()
+    assert not app.exception
+    assert app.checkbox(key="select_image_age")
+    assert app.session_state["parsed_results"] == {
+        "age": {"t": results_dir / map_name}
+    }
+    assert (results_dir / map_name).read_bytes() == b"map data"
 
 
 # Test for main function
