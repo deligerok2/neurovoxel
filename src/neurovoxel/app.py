@@ -10,11 +10,18 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from zipfile import BadZipFile, ZipFile
 
+import numpy as np
 import streamlit as st
+from atlasreader import (
+    create_output,  # pyright: ignore[reportUnknownVariableType]
+)
 
 from neurovoxel.components.data import render_entity_table
 from neurovoxel.components.footer import render_footer
 from neurovoxel.components.header import render_header
+from neurovoxel.components.model_runner import (
+    render_model_runner,
+)
 from neurovoxel.components.results_message import (
     render_results_jump,
     render_results_message,
@@ -33,6 +40,14 @@ from neurovoxel.utils.load_parse import (
     parse_layout,
     parse_query,
 )
+from neurovoxel.utils.model_diagnostics import (
+    generate_ols_results_pdf,
+)
+from neurovoxel.utils.output import (
+    parameter_output,
+    save_parameters,
+)
+from neurovoxel.utils.viz import save_all_maps
 
 if TYPE_CHECKING:
     from neurovoxel.utils.model_diagnostics import StatValues
@@ -81,8 +96,6 @@ def _handle_query() -> tuple[str | None, object | None]:
 
 def _save_ols_diagnostics(outpath: Path) -> None:
     """Write the OLS report when finite diagnostics are available."""
-    import numpy as np  # noqa: PLC0415
-
     stat_values: dict[str, StatValues] = {}
     for key in ("r_square", "f_stat", "f_pvalues"):
         values = np.asarray(st.session_state.result[key], dtype=np.float64)
@@ -98,10 +111,6 @@ def _save_ols_diagnostics(outpath: Path) -> None:
         }
 
     if stat_values:
-        from neurovoxel.utils.model_diagnostics import (  # noqa: PLC0415
-            generate_ols_results_pdf,
-        )
-
         generate_ols_results_pdf(
             stat_values=stat_values,
             masker=st.session_state.masker,
@@ -114,10 +123,6 @@ def _save_atlasreader_reports(
     outpath: Path, statistical_maps: dict[str, list[str]]
 ) -> list[str]:
     """Generate a separate AtlasReader report for each exported t map."""
-    from atlasreader import (  # noqa: PLC0415
-        create_output,  # pyright: ignore[reportUnknownVariableType]
-    )
-
     with st.spinner("Running atlasreader..."):
         atlasreader_path = outpath / "atlasreader_output"
         t_map_suffix = "_stat-t_map.nii.gz"
@@ -150,20 +155,10 @@ def _save_analysis_results(
     no_download_button: bool = False,
 ) -> None:
     """Run the analysis and optionally save or package its outputs."""
-    from neurovoxel.components.model_runner import (  # noqa: PLC0415
-        render_model_runner,
-    )
-
     render_model_runner(lhs)
 
     if no_download_button and not valid_outputdir:
         return
-
-    from neurovoxel.utils.output import (  # noqa: PLC0415
-        parameter_output,
-        save_parameters,
-    )
-    from neurovoxel.utils.viz import save_all_maps  # noqa: PLC0415
 
     with TemporaryDirectory() as temporary_directory:
         outpath = (
@@ -236,14 +231,9 @@ def _extract_results_for_visualization(download_data: bytes) -> Path | None:
 
 def _render_analysis_results(no_download_button: bool = False) -> None:
     """Render completed results from session state on every app rerun."""
-    # from neurovoxel.components.visualization import (  # noqa: PLC0415
-    #     render_visualization,
-    # )
-
     summary_stats = st.session_state.results_tbl.describe()
     st.dataframe(summary_stats, width="content")  # pyright: ignore[reportUnknownMemberType]
     render_results_message()
-    # render_visualization(st.session_state.analysis["inference_terms"])
 
     download_data = (
         None if no_download_button else st.session_state.get("download_data")

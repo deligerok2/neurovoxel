@@ -90,7 +90,7 @@ def visualization_app() -> None:
                         "p_thresh", 0.05
                     ),
                     title=f"Dual-coded visualization for {variable}",
-                    cmap = st.session_state.results["colormap"]
+                    cmap=st.session_state.results["colormap"],
                 )
                 with BytesIO() as image_buffer:
                     try:
