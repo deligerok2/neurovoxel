@@ -3,6 +3,7 @@
 # pyright: reportMissingTypeStubs=false
 
 import argparse
+import os
 from io import BytesIO
 from itertools import chain
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 from zipfile import BadZipFile, ZipFile
 
 import numpy as np
+import psutil
 import streamlit as st
 from atlasreader import (
     create_output,  # pyright: ignore[reportUnknownVariableType]
@@ -360,12 +362,26 @@ def main(
 
     render_footer()
     if debug:
+        with st.container():
+            _render_ram_usage()
         with st.expander("Session State"):
             st.write(st.session_state)
 
     switch_page = st.button("Go to Visualization Page")
     if switch_page:
         st.switch_page("pages/visualization_page.py")
+
+def get_ram_usage_mb() -> float:
+    """Get the current process's RAM usage in megabytes."""
+    process = psutil.Process(os.getpid())
+    # Returns Resident Set Size (actual physical RAM used by the app) in MB
+    return process.memory_info().rss / (1024 ** 2)
+
+
+@st.fragment(run_every="1s")
+def _render_ram_usage() -> None:
+    """Display RAM usage and refresh it every second."""
+    st.metric("RAM usage", f"{get_ram_usage_mb():.1f} MB")
 
 
 def _parse_args() -> argparse.Namespace:
