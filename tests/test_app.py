@@ -2,10 +2,10 @@
 
 import json
 import sys
-from io import BytesIO
 from pathlib import Path
 from subprocess import run
 from textwrap import dedent
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, call, sentinel
 from zipfile import ZipFile
 
@@ -21,7 +21,7 @@ APP_SCRIPT = Path(mod.__file__).resolve()
 
 
 def test_app_runs() -> None:
-    """Render the initial form in a fresh process without analysis imports."""
+    """Render the initial form in a fresh process."""
     run(  # noqa: S603
         [
             sys.executable,
@@ -35,17 +35,6 @@ def test_app_runs() -> None:
                 app = AppTest.from_file(sys.argv[0]).run(timeout=30)
                 assert not app.exception, list(app.exception)
                 assert app.text_input(key="bids_cache_input")
-                deferred = {
-                    "atlasreader",
-                    "bids2table",
-                    "formulaic",
-                    "nanslice",
-                    "neurovoxel.utils.analysis",
-                    "neurovoxel.utils.model_diagnostics",
-                    "neurovoxel.utils.output",
-                }
-                loaded = deferred.intersection(sys.modules)
-                assert not loaded, loaded
                 """),
             str(APP_SCRIPT),
         ],
@@ -415,26 +404,26 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
 
     mocked_diagnostics = Mock(side_effect=save_diagnostics)
 
-    monkeypatch.setattr(mod, "st", mocked_st)
+    temp_root = tmp_path / "session_temp"
+    temp_root.mkdir()
+    temp_directory_owner = SimpleNamespace(name=str(temp_root))
     monkeypatch.setattr(
-        "neurovoxel.components.model_runner.render_model_runner", mocked_runner
+        mod,
+        "_get_session_temp_directory",
+        lambda: temp_directory_owner,
     )
+
+    monkeypatch.setattr(mod, "st", mocked_st)
+    monkeypatch.setattr(mod, "render_model_runner", mocked_runner)
     monkeypatch.setattr(
         "neurovoxel.components.visualization.render_visualization",
         mocked_visualization,
     )
-    monkeypatch.setattr("neurovoxel.utils.viz.save_all_maps", mocked_save_maps)
-    monkeypatch.setattr("atlasreader.create_output", mocked_create_output)
-    monkeypatch.setattr(
-        "neurovoxel.utils.output.parameter_output", mocked_parameter_output
-    )
-    monkeypatch.setattr(
-        "neurovoxel.utils.output.save_parameters", mocked_save_parameters
-    )
-    monkeypatch.setattr(
-        "neurovoxel.utils.model_diagnostics.generate_ols_results_pdf",
-        mocked_diagnostics,
-    )
+    monkeypatch.setattr(mod, "save_all_maps", mocked_save_maps)
+    monkeypatch.setattr(mod, "create_output", mocked_create_output)
+    monkeypatch.setattr(mod, "parameter_output", mocked_parameter_output)
+    monkeypatch.setattr(mod, "save_parameters", mocked_save_parameters)
+    monkeypatch.setattr(mod, "generate_ols_results_pdf", mocked_diagnostics)
 
     mod._save_analysis_results(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
         lhs,
@@ -443,6 +432,7 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
     )
 
     mocked_runner.assert_called_once_with(lhs)
+    state.pop.assert_has_calls([call("result", None), call("masker", None)])
     mocked_st.subheader.assert_not_called()
     mocked_st.dataframe.assert_not_called()
     mocked_visualization.assert_not_called()
@@ -524,7 +514,10 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
             for file_path in atlas_output_path.rglob("clusters.csv")
         } == expected_reports
     else:
-        with ZipFile(BytesIO(state.download_data)) as archive:
+        archive_path: Path = state.download_archive_path
+        assert archive_path == temp_root / "neurovoxel_results.zip"
+        assert archive_path.is_file()
+        with ZipFile(archive_path) as archive:
             archive_names = archive.namelist()
             assert "parameters.json" in archive_names
             assert "tbl.csv" in archive_names
@@ -543,11 +536,26 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
             } == expected_reports
 
 
-def test_render_analysis_results(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_render_analysis_results(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     """Render persisted result views and provide the cached ZIP download."""
+    archive_path = tmp_path / "cached-results.zip"
+    archive_path.write_bytes(b"cached zip")
+    results_dir = tmp_path / "results"
     mocked_st: MagicMock = MagicMock()
     mocked_st.session_state.analysis = {"inference_terms": ["term_a"]}
-    mocked_st.session_state.get.return_value = b"cached zip"
+
+    def get_state(key: str, default: object | None = None) -> object | None:
+        values = {
+            "download_archive_path": archive_path,
+            "analysis_results_dir": results_dir,
+            "paths": {"template": "/data/template.nii.gz"},
+        }
+        return values.get(key, default)
+
+    mocked_st.session_state.get.side_effect = get_state
     mocked_st.session_state.results_tbl.describe.return_value = (
         sentinel.summary_stats
     )
@@ -570,13 +578,17 @@ def test_render_analysis_results(monkeypatch: pytest.MonkeyPatch) -> None:
     mocked_st.container.assert_called_once_with(
         key="results-actions", horizontal=True, horizontal_alignment="center"
     )
+    mocked_st.caption.assert_called_once_with("ZIP size: 10 bytes (0.00 MiB)")
     mocked_st.download_button.assert_called_once_with(
         label="Download results",
-        data=b"cached zip",
+        data=mocked_st.download_button.call_args.kwargs["data"],
         file_name="neurovoxel_results.zip",
         mime="application/zip",
         on_click="ignore",
     )
+    download_data = mocked_st.download_button.call_args.kwargs["data"]
+    with download_data() as archive_file:
+        assert archive_file.read() == b"cached zip"
     mocked_st.button.assert_called_once_with("Transfer to visualization app")
     mocked_jump.assert_called_once_with()
 
@@ -585,7 +597,7 @@ def test_render_analysis_results(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_transfer_analysis_results(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_download_button: bool
 ) -> None:
-    """Prefill the visualization page and wait for the user to load results."""
+    """Transfer results and prefill the visualization page's results path."""
     args = [str(APP_SCRIPT)]
     if no_download_button:
         args.append("--no-download-button")
@@ -597,18 +609,19 @@ def test_transfer_analysis_results(
     app = AppTest.from_file(APP_SCRIPT, default_timeout=30)
     app.session_state["analysis_complete"] = True
     app.session_state["results_tbl"] = DataFrame({"age": [42]})
+    app.session_state["analysis_results_dir"] = tmp_path
     map_name = "Main_OLS_Results/age/map_stat-t_map.nii.gz"
+    map_path = tmp_path / map_name
+    map_path.parent.mkdir(parents=True)
+    map_path.write_bytes(b"map data")
     if no_download_button:
-        map_path = tmp_path / map_name
-        map_path.parent.mkdir(parents=True)
-        map_path.write_bytes(b"map data")
         app.session_state["saved_results_dir"] = tmp_path
         app.session_state["results"] = {"active_results_dir": tmp_path}
     else:
-        buffer = BytesIO()
-        with ZipFile(buffer, "w") as archive:
+        archive_path = tmp_path / "results.zip"
+        with ZipFile(archive_path, "w") as archive:
             archive.writestr(map_name, b"map data")
-        app.session_state["download_data"] = buffer.getvalue()
+        app.session_state["download_archive_path"] = archive_path
 
     app.run()
     assert not app.exception
@@ -628,13 +641,6 @@ def test_transfer_analysis_results(
     results_dir = Path(results_path)
     if no_download_button:
         assert results_dir == tmp_path
-    app.button(key="visualize_results_button").click().run()
-    assert not app.exception
-    assert app.checkbox(key="select_image_age")
-    assert app.session_state["parsed_results"] == {
-        "age": {"t": results_dir / map_name}
-    }
-    assert (results_dir / map_name).read_bytes() == b"map data"
 
 
 # Test for main function

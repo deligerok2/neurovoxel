@@ -9,6 +9,8 @@ from zipfile import ZipFile
 import numpy as np
 import pytest
 import streamlit as st
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 from nibabel.loadsave import (
     save,  # pyright: ignore[reportUnknownVariableType]
 )
@@ -17,6 +19,7 @@ from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 import neurovoxel.visualization_app.input as mod
+from neurovoxel.utils import viz
 
 
 class FakeSessionState(dict[str, object]):
@@ -183,6 +186,23 @@ def test_render_background_input_clears_stale_path_when_missing(
     assert "background_image" not in fake_st.session_state.results
 
 
+def _mock_visualization_renderers(
+    monkeypatch: pytest.MonkeyPatch,
+    figure_count: int,
+) -> Mock:
+    """Avoid third-party rendering details while testing the download UI."""
+
+    def make_figure() -> Figure:
+        figure = Figure()
+        FigureCanvasAgg(figure)
+        return figure
+
+    renderer = Mock(side_effect=[make_figure() for _ in range(figure_count)])
+    monkeypatch.setattr(viz, "dual_coded_viz", renderer)
+    monkeypatch.setattr(mod, "interactive_viz", Mock())
+    return renderer
+
+
 def test_visualization_page_downloads_all_rendered_images(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -200,6 +220,7 @@ def test_visualization_page_downloads_all_rendered_images(
 
     download = Mock(wraps=st.download_button)
     monkeypatch.setattr(st, "download_button", download)
+    renderer = _mock_visualization_renderers(monkeypatch, len(predictors))
     page = (
         Path(__file__).resolve().parents[1]
         / "src/neurovoxel/pages/visualization_page.py"
@@ -243,6 +264,7 @@ def test_visualization_page_downloads_all_rendered_images(
         "image"
     ) == image_count + len(predictors)
     assert download.call_count == 1
+    assert renderer.call_count == len(predictors)
     assert download.call_args.args == ("Download images",)
     assert any(jump_target in element.proto.body for element in app.get("html"))
     download_options = download.call_args.kwargs

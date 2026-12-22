@@ -4,12 +4,12 @@
 
 import argparse
 import os
-from io import BytesIO
+import shutil
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
-from zipfile import BadZipFile, ZipFile
+from typing import TYPE_CHECKING, BinaryIO
+from zipfile import ZipFile
 
 import numpy as np
 import psutil
@@ -96,6 +96,22 @@ def _handle_query() -> tuple[str | None, object | None]:
     return lhs, rhs
 
 
+def _cleanup_temp_directory(
+    temp_directory: TemporaryDirectory[str],
+) -> None:
+    """Remove a session's temporary files when its cache is released."""
+    temp_directory.cleanup()
+
+
+@st.cache_resource(
+    scope="session",
+    on_release=_cleanup_temp_directory,
+)
+def _get_session_temp_directory() -> TemporaryDirectory[str]:
+    """Keep one temporary root alive across reruns in this session."""
+    return TemporaryDirectory(prefix="neurovoxel-")
+
+
 def _save_ols_diagnostics(outpath: Path) -> None:
     """Write the OLS report when finite diagnostics are available."""
     stat_values: dict[str, StatValues] = {}
@@ -162,73 +178,61 @@ def _save_analysis_results(
     if no_download_button and not valid_outputdir:
         return
 
-    with TemporaryDirectory() as temporary_directory:
-        outpath = (
-            Path(st.session_state.get("paths", {}).get("outputdir"))
-            if no_download_button
-            else Path(temporary_directory)
-        )
-        analysis = st.session_state.analysis.copy()
-        analysis.pop("inference_terms", None)
-        nifti_output = outpath / "Main_OLS_Results"
-        statistical_maps = save_all_maps(
-            nifti_output,
-            st.session_state.result,
-            st.session_state.masker,
-            lhs,
-        )
+    if no_download_button:
+        outpath = Path(st.session_state.get("paths", {}).get("outputdir"))
+    else:
+        outpath = Path(_get_session_temp_directory().name) / "analysis-results"
+        shutil.rmtree(outpath, ignore_errors=True)
+        outpath.mkdir()
 
-        atlasreader_output = (
-            _save_atlasreader_reports(outpath, statistical_maps)
-            if analysis.get("atlasreader", False)
-            else None
-        )
+    analysis = st.session_state.analysis.copy()
+    analysis.pop("inference_terms", None)
+    nifti_output = outpath / "Main_OLS_Results"
+    statistical_maps = save_all_maps(
+        nifti_output,
+        st.session_state.result,
+        st.session_state.masker,
+        lhs,
+    )
 
-        paths = st.session_state.paths.copy()
-        if not no_download_button:
-            paths.pop("outputdir", None)
-        output_parameters = parameter_output(
-            paths,
-            analysis,
-            statistical_maps,
-            "tbl.csv",
-            atlasreader_output,
-        )
+    atlasreader_output = (
+        _save_atlasreader_reports(outpath, statistical_maps)
+        if analysis.get("atlasreader", False)
+        else None
+    )
 
-        save_parameters(outpath / "parameters.json", output_parameters)
-        st.session_state.results_tbl.to_csv(outpath / "tbl.csv", index=False)
-        _save_ols_diagnostics(outpath)
+    paths = st.session_state.paths.copy()
+    if not no_download_button:
+        paths.pop("outputdir", None)
+    output_parameters = parameter_output(
+        paths,
+        analysis,
+        statistical_maps,
+        "tbl.csv",
+        atlasreader_output,
+    )
 
-        buffer = BytesIO()
-        if not no_download_button:
-            with ZipFile(buffer, mode="w") as archive:
-                for file_path in outpath.rglob("*"):
-                    if file_path.is_file():
-                        archive.write(
-                            file_path, arcname=file_path.relative_to(outpath)
-                        )
+    save_parameters(outpath / "parameters.json", output_parameters)
+    st.session_state.results_tbl.to_csv(outpath / "tbl.csv", index=False)
+    _save_ols_diagnostics(outpath)
+
+    st.session_state.analysis_results_dir = outpath.resolve()
+    st.session_state.pop("result", None)
+    st.session_state.pop("masker", None)
 
     if no_download_button:
         st.session_state.saved_results_dir = outpath.resolve()
     else:
-        st.session_state.download_data = buffer.getvalue()
-
-
-def _extract_results_for_visualization(download_data: bytes) -> Path | None:
-    """Keep a copy of the generated results available across page reruns."""
-    temporary_directory = None
-    try:
-        temporary_directory = TemporaryDirectory(prefix="neurovoxel-")
-        with ZipFile(BytesIO(download_data)) as archive:
-            archive.extractall(temporary_directory.name)
-    except (OSError, BadZipFile):
-        if temporary_directory is not None:
-            temporary_directory.cleanup()
-        st.error("Could not open the results for visualization.")
-        return None
-
-    st.session_state.visualization_temp_dir = temporary_directory
-    return Path(temporary_directory.name)
+        archive_path = (
+            Path(_get_session_temp_directory().name) / "neurovoxel_results.zip"
+        )
+        with ZipFile(archive_path, mode="w") as archive:
+            for file_path in outpath.rglob("*"):
+                if file_path.is_file():
+                    archive.write(
+                        file_path, arcname=file_path.relative_to(outpath)
+                    )
+        st.session_state.download_archive_path = archive_path
 
 
 def _render_analysis_results(no_download_button: bool = False) -> None:
@@ -237,32 +241,43 @@ def _render_analysis_results(no_download_button: bool = False) -> None:
     st.dataframe(summary_stats, width="content")  # pyright: ignore[reportUnknownMemberType]
     render_results_message()
 
-    download_data = (
-        None if no_download_button else st.session_state.get("download_data")
+    download_archive_path = (
+        None
+        if no_download_button
+        else st.session_state.get("download_archive_path")
     )
+    if download_archive_path is not None:
+        download_archive_path = Path(download_archive_path)
     saved_results_dir = (
         st.session_state.get("saved_results_dir")
         if no_download_button
         else None
     )
-    if download_data is None and saved_results_dir is None:
+    if download_archive_path is None and saved_results_dir is None:
         return
 
     with st.container(
         key="results-actions", horizontal=True, horizontal_alignment="center"
     ):
-        if download_data is not None:
+        if download_archive_path is not None:
+            size_bytes = download_archive_path.stat().st_size
+            size_mib = size_bytes / (1024**2)
+            st.caption(f"ZIP size: {size_bytes:,} bytes ({size_mib:.2f} MiB)")
+
+            def open_download_archive() -> BinaryIO:
+                return download_archive_path.open("rb")
+
             st.download_button(
                 label="Download results",
-                data=download_data,
+                data=open_download_archive,
                 file_name="neurovoxel_results.zip",
                 mime="application/zip",
                 on_click="ignore",
             )
         if st.button("Transfer to visualization app"):
-            results_dir = saved_results_dir
-            if download_data is not None:
-                results_dir = _extract_results_for_visualization(download_data)
+            results_dir = st.session_state.get(
+                "analysis_results_dir", saved_results_dir
+            )
             if results_dir is not None:
                 st.session_state.transferred_results_dir = results_dir
                 st.switch_page("pages/visualization_page.py")
@@ -371,11 +386,12 @@ def main(
     if switch_page:
         st.switch_page("pages/visualization_page.py")
 
+
 def get_ram_usage_mb() -> float:
     """Get the current process's RAM usage in megabytes."""
     process = psutil.Process(os.getpid())
     # Returns Resident Set Size (actual physical RAM used by the app) in MB
-    return process.memory_info().rss / (1024 ** 2)
+    return process.memory_info().rss / (1024**2)
 
 
 @st.fragment(run_every="1s")

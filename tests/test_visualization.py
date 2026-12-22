@@ -1,109 +1,112 @@
-"""Test of component visualization."""
+"""Test the saved-map visualization component."""
 
-from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import MagicMock, call
 
-import pandas as pd
 import pytest
 
 import neurovoxel.components.visualization as mod
 
 
-@pytest.mark.parametrize("template", ["/data/template.nii.gz", None])
-def test_render_visualization(
-    monkeypatch: pytest.MonkeyPatch, template: str | None
+@pytest.mark.parametrize("template", [Path("/data/template.nii.gz"), None])
+def test_render_visualization_from_saved_maps(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    template: Path | None,
 ) -> None:
-    """Test rendering visualization with and without a template."""
-    result = object()
-    masker = object()
-    paths = {"template": template} if template else {}
-
-    def get_state(key: str, default: object = None) -> object:
-        return paths if key == "paths" else default
+    """Render previews using maps on disk instead of OLS arrays in state."""
+    statistical_maps = {
+        variable: [
+            f"{variable}/contrast-{variable}_stat-t_map.nii.gz",
+            f"{variable}/contrast-{variable}_stat-beta_map.nii.gz",
+            f"{variable}/contrast-{variable}_stat-logpmaxt_map.nii.gz",
+        ]
+        for variable in ("age", "sex")
+    }
+    output_dir = tmp_path / "Main_OLS_Results"
+    for map_paths in statistical_maps.values():
+        for map_path in map_paths:
+            path = output_dir / map_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
 
     fake_st = MagicMock()
     fake_st.columns.return_value = (MagicMock(), MagicMock())
-    fake_st.session_state = SimpleNamespace(
-        result=result,
-        masker=masker,
-        get=get_state,
-    )
-
     views = [MagicMock(), MagicMock()]
     views[0].get_standalone.return_value = "<html>age</html>"
     views[1].get_standalone.return_value = "<html>sex</html>"
-
     figures = [object(), object()]
-    interactive_viz = MagicMock(side_effect=views)
+    view_img = MagicMock(side_effect=views)
+    nib_load = MagicMock(return_value=object())
     overlay = MagicMock(side_effect=figures)
 
     monkeypatch.setattr(mod, "st", fake_st)
-    monkeypatch.setattr(mod, "basic_interactive_viz", interactive_viz)
-    monkeypatch.setattr(mod, "nanslice_overlay", overlay)
+    monkeypatch.setattr(mod, "view_img", view_img)
+    monkeypatch.setattr(mod, "nib_load", nib_load)
+    monkeypatch.setattr(mod, "dual_coded_viz", overlay)
 
-    terms = ["age", "sex"]
-    mod.render_visualization(pd.Index(terms))
+    mod.render_visualization(statistical_maps, output_dir, template)
 
-    assert interactive_viz.call_args_list == [
+    expected_t_maps = [
+        output_dir / paths[0] for paths in statistical_maps.values()
+    ]
+    assert view_img.call_args_list == [
         call(
-            result,
-            masker,
-            term=term,
-            stat="t",
+            str(t_map),
+            black_bg=True,
             bg_img=template,
             opacity=0.5,
-            title=f"t-stat for {term}",
+            title=f"t-stat for {variable}",
         )
-        for term in terms
+        for variable, t_map in zip(
+            statistical_maps, expected_t_maps, strict=True
+        )
     ]
-
-    for view in views:
-        view.get_standalone.assert_called_once_with()
 
     assert fake_st.iframe.call_args_list == [
         call(
-            f"<html>{term}</html>",
+            f"<html>{variable}</html>",
             width=650,
             height=250,
-            alt=f"Interactive t-statistic map for {term}",
+            alt=f"Interactive t-statistic map for {variable}",
         )
-        for term in terms
+        for variable in statistical_maps
     ]
 
-    assert overlay.call_args_list == [
-        call(
-            result,
-            masker,
-            bg_img=template,
-            term=term,
-            p_var="logp_max_t",
-            p_thresh=0.01,
-            title=(
-                "Regression coefficient overlay with "
-                f"corrected p < 0.01 contours for {term}"
-            ),
-        )
-        for term in terms
-    ]
-
-    assert fake_st.pyplot.call_args_list == [
-        call(figure, width=1300) for figure in figures
-    ]
+    if template is None:
+        nib_load.assert_not_called()
+        overlay.assert_not_called()
+        assert fake_st.info.call_count == len(statistical_maps)
+    else:
+        assert nib_load.call_args_list == [
+            call(str(template)),
+            *[
+                call(str(output_dir / map_path))
+                for paths in statistical_maps.values()
+                for map_path in paths[1:]
+            ],
+        ]
+        assert overlay.call_count == len(statistical_maps)
+        assert fake_st.pyplot.call_args_list == [
+            call(figure, width=1300) for figure in figures
+        ]
 
 
-def test_render_visualization_no_terms(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test rendering visualization when there are no terms."""
+def test_render_visualization_without_maps(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Skip visualization when no statistical maps are available."""
     fake_st = MagicMock()
-    interactive_viz = MagicMock()
+    view_img = MagicMock()
     overlay = MagicMock()
 
     monkeypatch.setattr(mod, "st", fake_st)
-    monkeypatch.setattr(mod, "basic_interactive_viz", interactive_viz)
-    monkeypatch.setattr(mod, "nanslice_overlay", overlay)
+    monkeypatch.setattr(mod, "view_img", view_img)
+    monkeypatch.setattr(mod, "dual_coded_viz", overlay)
 
-    mod.render_visualization(pd.Index([]))
+    mod.render_visualization({}, tmp_path, None)
 
-    interactive_viz.assert_not_called()
+    fake_st.columns.assert_not_called()
+    view_img.assert_not_called()
     overlay.assert_not_called()
-    fake_st.iframe.assert_not_called()
-    fake_st.pyplot.assert_not_called()
