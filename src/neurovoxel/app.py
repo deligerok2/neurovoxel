@@ -14,9 +14,6 @@ from zipfile import ZipFile
 import numpy as np
 import psutil
 import streamlit as st
-from atlasreader import (
-    create_output,  # pyright: ignore[reportUnknownVariableType]
-)
 
 from neurovoxel.components.data import render_entity_table
 from neurovoxel.components.footer import render_footer
@@ -36,6 +33,7 @@ from neurovoxel.components.user_input import (
     render_table_input,
     render_template_input,
 )
+from neurovoxel.utils.formula import SubjectTermError, validate_query_subject
 from neurovoxel.utils.load_parse import (
     load_bids,
     load_config,
@@ -44,6 +42,7 @@ from neurovoxel.utils.load_parse import (
 )
 from neurovoxel.utils.model_diagnostics import (
     generate_ols_results_pdf,
+    save_ols_diagnostic_maps,
 )
 from neurovoxel.utils.output import (
     parameter_output,
@@ -83,17 +82,24 @@ def _handle_query() -> tuple[str | None, object | None]:
         value=st.session_state.get("analysis", {}).get("query"),
         key="query_input",
     )
-    lhs = rhs = None
-    if query:
-        st.session_state.analysis["query"] = query
-        if "entity_df" in st.session_state:
+    if not query:
+        return None, None
+
+    st.session_state.analysis["query"] = query
+    try:
+        if "entity_df" in st.session_state and "source_tbl" in st.session_state:
             lhs, rhs = parse_query(
-                st.session_state.analysis["query"],
+                query,
                 st.session_state.entity_df["name"].tolist(),
                 st.session_state.source_tbl,
             )
             render_inference_choices(rhs)
-    return lhs, rhs
+            return lhs, rhs
+        validate_query_subject(query)
+    except SubjectTermError as error:
+        st.error(str(error))
+
+    return None, None
 
 
 def _cleanup_temp_directory(
@@ -129,11 +135,18 @@ def _save_ols_diagnostics(outpath: Path) -> None:
         }
 
     if stat_values:
+        md_path = outpath / "Model Diagnostics"
+        md_path.mkdir(parents=True, exist_ok=True)
         generate_ols_results_pdf(
             stat_values=stat_values,
             masker=st.session_state.masker,
             bg_img=st.session_state.get("paths", {}).get("template"),
-            output_path=outpath / "ols_results.pdf",
+            output_path=md_path / "model_diagnostic_summary.pdf",
+        )
+        save_ols_diagnostic_maps(
+            stat_values=stat_values,
+            masker=st.session_state.masker,
+            output_dir=md_path,
         )
 
 
@@ -141,6 +154,10 @@ def _save_atlasreader_reports(
     outpath: Path, statistical_maps: dict[str, list[str]]
 ) -> list[str]:
     """Generate a separate AtlasReader report for each exported t map."""
+    from atlasreader import (  # noqa: PLC0415
+        create_output,  # pyright: ignore[reportUnknownVariableType]
+    )
+
     with st.spinner("Running atlasreader..."):
         atlasreader_path = outpath / "atlasreader_output"
         t_map_suffix = "_stat-t_map.nii.gz"
@@ -171,6 +188,7 @@ def _save_analysis_results(
     lhs: str,
     valid_outputdir: bool,
     no_download_button: bool = False,
+    federated_analysis: bool = False,
 ) -> None:
     """Run the analysis and optionally save or package its outputs."""
     render_model_runner(lhs)
@@ -210,10 +228,14 @@ def _save_analysis_results(
         statistical_maps,
         "tbl.csv",
         atlasreader_output,
+        federated_analysis=federated_analysis,
     )
 
     save_parameters(outpath / "parameters.json", output_parameters)
-    st.session_state.results_tbl.to_csv(outpath / "tbl.csv", index=False)
+
+    if not federated_analysis:
+        st.session_state.results_tbl.to_csv(outpath / "tbl.csv", index=False)
+
     _save_ols_diagnostics(outpath)
 
     st.session_state.analysis_results_dir = outpath.resolve()
@@ -238,7 +260,9 @@ def _save_analysis_results(
 def _render_analysis_results(no_download_button: bool = False) -> None:
     """Render completed results from session state on every app rerun."""
     summary_stats = st.session_state.results_tbl.describe()
-    st.dataframe(summary_stats, width="content")  # pyright: ignore[reportUnknownMemberType]
+    with st.container(horizontal_alignment="center"):
+        st.subheader("Data summary", text_alignment="center")
+        st.dataframe(summary_stats, width="content")  # pyright: ignore[reportUnknownMemberType]
     render_results_message()
 
     download_archive_path = (
@@ -260,9 +284,6 @@ def _render_analysis_results(no_download_button: bool = False) -> None:
         key="results-actions", horizontal=True, horizontal_alignment="center"
     ):
         if download_archive_path is not None:
-            size_bytes = download_archive_path.stat().st_size
-            size_mib = size_bytes / (1024**2)
-            st.caption(f"ZIP size: {size_bytes:,} bytes ({size_mib:.2f} MiB)")
 
             def open_download_archive() -> BinaryIO:
                 return download_archive_path.open("rb")
@@ -282,7 +303,9 @@ def _render_analysis_results(no_download_button: bool = False) -> None:
                 st.session_state.visualization_transfer_dir = results_dir
                 st.switch_page("pages/visualization_page.py")
 
-        if st.button("Visualize Cluster Results"):
+        if st.session_state.get("analysis", {}).get(
+            "atlasreader", False
+        ) and st.button("Visualize Cluster Results"):
             results_dir = st.session_state.get(
                 "analysis_results_dir", saved_results_dir
             )
@@ -298,6 +321,7 @@ def main(
     autoload: bool = False,
     debug: bool = False,
     no_download_button: bool = False,
+    federated_analysis: bool = False,
 ) -> None:
     """Main entry point for the NeuroVoxel Streamlit app.
 
@@ -377,6 +401,7 @@ def main(
             lhs,
             valid_outputdir=valid_outputdir,
             no_download_button=no_download_button,
+            federated_analysis=federated_analysis,
         )
         st.session_state.analysis_complete = True
 
@@ -437,6 +462,11 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Disable download button and automatically save to user-specified output directory",  # noqa: E501
     )
+    parser.add_argument(
+        "--federated-analysis",
+        action="store_true",
+        help="Enable federated analysis",
+    )
     return parser.parse_args()
 
 
@@ -447,4 +477,5 @@ if __name__ == "__main__":
         autoload=args.autoload,
         debug=args.debug,
         no_download_button=args.no_download_button,
+        federated_analysis=args.federated_analysis,
     )

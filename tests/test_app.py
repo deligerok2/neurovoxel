@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, Mock, call, sentinel
 from zipfile import ZipFile
 
 import numpy as np
+import pandas as pd
 import pytest
 from pandas import DataFrame
 from streamlit.testing.v1 import AppTest
@@ -41,6 +42,47 @@ def test_app_runs() -> None:
         check=True,
         timeout=60,
     )
+
+
+def test_app_blocks_subject_query_until_corrected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Require a corrected query before analysis can start."""
+    monkeypatch.setattr(sys, "argv", [str(APP_SCRIPT)])
+    mask = tmp_path / "mask.nii.gz"
+    mask.touch()
+    table = tmp_path / "table.csv"
+    table.write_text(
+        "subject,session,age\n01,1,20\n02,1,30\n", encoding="utf-8"
+    )
+
+    app = AppTest.from_file(APP_SCRIPT, default_timeout=30)
+    app.session_state["paths"] = {"mask": str(mask), "tabular": str(table)}
+    app.session_state["entity_df"] = pd.DataFrame({"name": ["image"]})
+    app.run()
+
+    invalid_query = "image ~ age + C(subject):age"
+    app.text_input(key="query_input").set_value(invalid_query).run()
+
+    assert not app.exception
+    assert app.text_input(key="query_input").value == invalid_query
+    assert [error.value for error in app.error] == [
+        "'subject' is not allowed as a query term. "
+        "Please fix the query to proceed."
+    ]
+    assert next(
+        button for button in app.button if button.label == "Run analysis"
+    ).proto.disabled
+    assert "age_viz_yes_no" not in {checkbox.key for checkbox in app.checkbox}
+
+    app.text_input(key="query_input").set_value("image ~ age").run()
+
+    assert not app.exception
+    assert not app.error
+    assert not next(
+        button for button in app.button if button.label == "Run analysis"
+    ).proto.disabled
+    assert app.checkbox(key="age_viz_yes_no").value is True
 
 
 def test_app_parses_streamlit_arguments(
@@ -296,6 +338,7 @@ def test_handle_query(
 
 
 @pytest.mark.parametrize("has_diagnostics", [False, True])
+@pytest.mark.parametrize("federated_analysis", [False, True])
 @pytest.mark.parametrize(
     ("valid_outputdir", "run_atlasreader", "no_download_button"),
     [
@@ -312,6 +355,7 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
     run_atlasreader: bool,
     no_download_button: bool,
     has_diagnostics: bool,
+    federated_analysis: bool,
 ) -> None:
     """Verify ZIP download by default and direct saving in output mode.
 
@@ -403,6 +447,7 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
         output_path.write_bytes(pdf_data)
 
     mocked_diagnostics = Mock(side_effect=save_diagnostics)
+    mocked_diagnostic_maps: Mock = Mock()
 
     temp_root = tmp_path / "session_temp"
     temp_root.mkdir()
@@ -420,15 +465,21 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
         mocked_visualization,
     )
     monkeypatch.setattr(mod, "save_all_maps", mocked_save_maps)
-    monkeypatch.setattr(mod, "create_output", mocked_create_output)
+    monkeypatch.setitem(
+        sys.modules,
+        "atlasreader",
+        SimpleNamespace(create_output=mocked_create_output),
+    )
     monkeypatch.setattr(mod, "parameter_output", mocked_parameter_output)
     monkeypatch.setattr(mod, "save_parameters", mocked_save_parameters)
     monkeypatch.setattr(mod, "generate_ols_results_pdf", mocked_diagnostics)
+    monkeypatch.setattr(mod, "save_ols_diagnostic_maps", mocked_diagnostic_maps)
 
     mod._save_analysis_results(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
         lhs,
         valid_outputdir,
         no_download_button,
+        federated_analysis,
     )
 
     mocked_runner.assert_called_once_with(lhs)
@@ -452,10 +503,13 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
     mocked_save_maps.assert_called_once_with(
         nifti_output_path, state.result, sentinel.masker, lhs
     )
-    state.results_tbl.to_csv.assert_called_once_with(
-        output_path / "tbl.csv",
-        index=False,
-    )
+    if federated_analysis:
+        state.results_tbl.to_csv.assert_not_called()
+    else:
+        state.results_tbl.to_csv.assert_called_once_with(
+            output_path / "tbl.csv",
+            index=False,
+        )
 
     expected_atlas_output: list[str] | None = None
     expected_reports: dict[str, bytes] = {}
@@ -496,19 +550,29 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
         statistical_maps,
         "tbl.csv",
         expected_atlas_output,
+        federated_analysis=federated_analysis,
     )
     mocked_save_parameters.assert_called_once_with(
         output_path / "parameters.json",
         {"test": "value"},
     )
 
-    report_name = "ols_results.pdf"
+    report_name = "Model Diagnostics/model_diagnostic_summary.pdf"
     assert mocked_diagnostics.call_count == int(has_diagnostics)
+    assert mocked_diagnostic_maps.call_count == int(has_diagnostics)
+    if has_diagnostics:
+        assert mocked_diagnostics.call_args.kwargs["output_path"] == (
+            output_path / report_name
+        )
+        assert mocked_diagnostic_maps.call_args.kwargs["output_dir"] == (
+            output_path / "Model Diagnostics"
+        )
 
     if no_download_button:
         assert state.saved_results_dir == tmp_path.resolve()
         mocked_st.download_button.assert_not_called()
         assert (tmp_path / report_name).exists() == has_diagnostics
+        assert (tmp_path / "tbl.csv").exists() is not federated_analysis
         assert {
             file_path.relative_to(tmp_path).as_posix(): file_path.read_bytes()
             for file_path in atlas_output_path.rglob("clusters.csv")
@@ -520,7 +584,7 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
         with ZipFile(archive_path) as archive:
             archive_names = archive.namelist()
             assert "parameters.json" in archive_names
-            assert "tbl.csv" in archive_names
+            assert ("tbl.csv" in archive_names) is not federated_analysis
             assert {
                 f"Main_OLS_Results/{filename}"
                 for filenames in statistical_maps.values()
@@ -536,21 +600,30 @@ def test_save_analysis_results(  # noqa: C901, PLR0913, PLR0915
             } == expected_reports
 
 
+@pytest.mark.parametrize("atlasreader_enabled", [False, True])
 def test_render_analysis_results(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    atlasreader_enabled: bool,
 ) -> None:
     """Render persisted result views and provide the cached ZIP download."""
     archive_path = tmp_path / "cached-results.zip"
     archive_path.write_bytes(b"cached zip")
     results_dir = tmp_path / "results"
     mocked_st: MagicMock = MagicMock()
-    mocked_st.session_state.analysis = {"inference_terms": ["term_a"]}
+    mocked_st.session_state.analysis = {
+        "inference_terms": ["term_a"],
+        "atlasreader": atlasreader_enabled,
+    }
 
     def get_state(key: str, default: object | None = None) -> object | None:
         values = {
             "download_archive_path": archive_path,
             "analysis_results_dir": results_dir,
+            "analysis": {
+                "inference_terms": ["term_a"],
+                "atlasreader": atlasreader_enabled,
+            },
             "paths": {"template": "/data/template.nii.gz"},
         }
         return values.get(key, default)
@@ -578,7 +651,6 @@ def test_render_analysis_results(
     mocked_st.container.assert_called_once_with(
         key="results-actions", horizontal=True, horizontal_alignment="center"
     )
-    mocked_st.caption.assert_called_once_with("ZIP size: 10 bytes (0.00 MiB)")
     mocked_st.download_button.assert_called_once_with(
         label="Download results",
         data=mocked_st.download_button.call_args.kwargs["data"],
@@ -589,10 +661,10 @@ def test_render_analysis_results(
     download_data = mocked_st.download_button.call_args.kwargs["data"]
     with download_data() as archive_file:
         assert archive_file.read() == b"cached zip"
-    assert mocked_st.button.call_args_list == [
-        call("Visualize Main Results"),
-        call("Visualize Cluster Results"),
-    ]
+    expected_buttons = [call("Visualize Main Results")]
+    if atlasreader_enabled:
+        expected_buttons.append(call("Visualize Cluster Results"))
+    assert mocked_st.button.call_args_list == expected_buttons
     mocked_jump.assert_called_once_with()
 
 
@@ -722,6 +794,7 @@ def app_mocks(
 @pytest.mark.parametrize("use_config", [False, True])
 @pytest.mark.parametrize("debug", [False, True])
 @pytest.mark.parametrize("no_download_button", [False, True])
+@pytest.mark.parametrize("federated_analysis", [False, True])
 def test_main_success(  # noqa: PLR0913
     app_mocks: tuple[MagicMock, dict[str, Mock]],
     tmp_path: Path,
@@ -729,6 +802,7 @@ def test_main_success(  # noqa: PLR0913
     use_config: bool,
     debug: bool,
     no_download_button: bool,
+    federated_analysis: bool,
 ) -> None:
     """Verify configuration, UI rendering, loading,.
 
@@ -752,6 +826,7 @@ def test_main_success(  # noqa: PLR0913
         autoload=autoload,
         debug=debug,
         no_download_button=no_download_button,
+        federated_analysis=federated_analysis,
     )
 
     mocked_st.set_page_config.assert_called_once_with(
@@ -801,6 +876,7 @@ def test_main_success(  # noqa: PLR0913
         "subject",
         valid_outputdir=no_download_button,
         no_download_button=no_download_button,
+        federated_analysis=federated_analysis,
     )
     helpers["_render_analysis_results"].assert_called_once_with(
         no_download_button=no_download_button,
