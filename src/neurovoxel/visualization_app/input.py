@@ -18,7 +18,7 @@ def render_input() -> bool:
     )
 
     results = st.session_state.results
-    transferred_dir = st.session_state.pop("transferred_results_dir", None)
+    transferred_dir = st.session_state.pop("visualization_transfer_dir", None)
     default_path = st.session_state.get(
         "OLS_results", st.session_state.paths.get("OLS_results", "")
     )

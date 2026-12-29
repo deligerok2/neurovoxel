@@ -589,7 +589,10 @@ def test_render_analysis_results(
     download_data = mocked_st.download_button.call_args.kwargs["data"]
     with download_data() as archive_file:
         assert archive_file.read() == b"cached zip"
-    mocked_st.button.assert_called_once_with("Transfer to visualization app")
+    assert mocked_st.button.call_args_list == [
+        call("Visualize Main Results"),
+        call("Visualize Cluster Results"),
+    ]
     mocked_jump.assert_called_once_with()
 
 
@@ -628,7 +631,7 @@ def test_transfer_analysis_results(
     next(
         button
         for button in app.button
-        if button.label == "Transfer to visualization app"
+        if button.label == "Visualize Main Results"
     ).click().run()
 
     assert not app.exception

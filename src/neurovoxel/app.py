@@ -274,13 +274,21 @@ def _render_analysis_results(no_download_button: bool = False) -> None:
                 mime="application/zip",
                 on_click="ignore",
             )
-        if st.button("Transfer to visualization app"):
+        if st.button("Visualize Main Results"):
             results_dir = st.session_state.get(
                 "analysis_results_dir", saved_results_dir
             )
             if results_dir is not None:
-                st.session_state.transferred_results_dir = results_dir
+                st.session_state.visualization_transfer_dir = results_dir
                 st.switch_page("pages/visualization_page.py")
+
+        if st.button("Visualize Cluster Results"):
+            results_dir = st.session_state.get(
+                "analysis_results_dir", saved_results_dir
+            )
+            if results_dir is not None:
+                st.session_state.cluster_transfer_dir = results_dir
+                st.switch_page("pages/cluster_visualization.py")
 
     render_results_jump()
 
